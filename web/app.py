@@ -1,25 +1,56 @@
 import os
 import json
+import hmac
 from datetime import datetime, timedelta, timezone
-from flask import Flask, render_template, request, redirect, url_for, session, jsonify
+from zoneinfo import ZoneInfo
+
+from flask import Flask, render_template, request, redirect, url_for, session, jsonify, abort
 from werkzeug.security import generate_password_hash, check_password_hash
-from database import db
-from models import User, Call
-import re
 from sqlalchemy import or_
 
+from database import db
+from models import User, Call
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def load_timezone(name):
+    """ZoneInfo con respaldo: en Windows sin el paquete tzdata usa UTC-4 fijo (RD no tiene horario de verano)."""
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        print(f"Advertencia: zona horaria '{name}' no disponible (instala 'tzdata'); se usará UTC-4.")
+        return timezone(timedelta(hours=-4), name)
+
 app = Flask(__name__)
-app.secret_key = os.urandom(24)
 
 # Database Configuration (for MariaDB)
-app.config['SQLALCHEMY_DATABASE_URI'] = 'mysql+mysqlconnector://chatbot:123456@localhost/chatbot_db' # Replace with your MariaDB credentials
+app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv(
+    'WEB_DB_URI', 'mysql+mysqlconnector://chatbot:123456@localhost/chatbot_db')
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-app.config['SECRET_KEY'] = 'ABCABC123'
+app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'pool_pre_ping': True, 'pool_recycle': 3600}
+# Una clave fija permite que las sesiones sobrevivan a reinicios; configúrala con SECRET_KEY.
+app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'ABCABC123')
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['DEBUG'] = False
 
 db.init_app(app)
 
-LOG_FILE = "../backend/request_log.json"
+LOG_FILE = os.getenv('LOG_FILE', os.path.join(BASE_DIR, '..', 'backend', 'request_log.json'))
+LOCAL_TZ = load_timezone(os.getenv('APP_TIMEZONE', 'America/Santo_Domingo'))
+WHATSAPP_BOT_URL = os.getenv('WHATSAPP_BOT_URL', 'http://172.16.130.123:3000/')
+INTERNAL_API_TOKEN = os.getenv('INTERNAL_API_TOKEN', '')
+
+CALL_STATUSES = ['Pending', 'In Progress', 'Resolved']
+STATUS_BY_KEY = {s.lower(): s for s in CALL_STATUSES}
+PER_PAGE = 20
 
 # Create a simple list of predefined users for demonstration
 PREDEFINED_USERS = {
@@ -27,98 +58,107 @@ PREDEFINED_USERS = {
     'bankagent2': 'securebank',
 }
 
+
 def create_predefined_users():
     with app.app_context():
-        # Check if the tables exist and create them if not
         db.create_all()
         for username, password in PREDEFINED_USERS.items():
-            user = User.query.filter_by(username=username).first()
-            if not user:
-                # Change this line
-                hashed_password = generate_password_hash(password) # Remove the method argument
-                new_user = User(username=username, password=hashed_password)
-                db.session.add(new_user)
+            if not User.query.filter_by(username=username).first():
+                db.session.add(User(username=username, password=generate_password_hash(password)))
         db.session.commit()
         print("Predefined users have been added to the database.")
 
+
+def read_logs():
+    """Lee el archivo de registros del chatbot; nunca lanza excepción."""
+    try:
+        if not os.path.exists(LOG_FILE) or os.path.getsize(LOG_FILE) == 0:
+            return []
+        with open(LOG_FILE, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        print(f"Error leyendo el archivo de registros: {e}")
+        return []
+    return [entry for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
+
+
+def parse_log_timestamp(value):
+    try:
+        ts = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=LOCAL_TZ)
+
+
 @app.before_request
 def require_login():
-    allowed_routes = ['login', 'static', 'api_schedule_call', 'dashboard_stats', 'get_stats']
-    if request.endpoint not in allowed_routes and 'logged_in' not in session:
-        return redirect(url_for('login'))
-    
+    allowed_routes = ['login', 'static', 'api_schedule_call']
+    if request.endpoint in allowed_routes or 'logged_in' in session:
+        return None
+    if request.endpoint == 'get_stats':
+        return jsonify({'error': 'Sesión expirada. Inicia sesión de nuevo.'}), 401
+    return redirect(url_for('login'))
+
+
 # --- Login and Logout ---
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
-        username = request.form.get('username')
-        password = request.form.get('password')
-        
-        user = User.query.filter_by(username=username).first()
+        username = (request.form.get('username') or '').strip()
+        password = request.form.get('password') or ''
+
+        user = User.query.filter_by(username=username).first() if username else None
         if user and check_password_hash(user.password, password):
+            session.clear()
             session['logged_in'] = True
             session['username'] = username
             return redirect(url_for('dashboard'))
-        else:
-            error = 'Invalid credentials. Please try again.'
-            return render_template('login.html', error=error)
+        return render_template('login.html', error='Invalid credentials. Please try again.')
     return render_template('login.html')
+
 
 @app.route('/logout')
 def logout():
-    session.pop('logged_in', None)
-    session.pop('username', None)
+    session.clear()
     return redirect(url_for('login'))
+
 
 # --- Main Dashboard ---
 @app.route('/')
 def dashboard():
-    return render_template('dashboard.html', username=session['username'])
+    return render_template('dashboard.html', username=session.get('username', ''))
+
 
 # --- Call Management Module ---
 @app.route('/calls')
 def call_manager():
+    page = max(request.args.get('page', 1, type=int) or 1, 1)
+    search_query = request.args.get('q', '').strip().lower()
+    status_filter = request.args.get('status', 'all').strip().lower()
+    if status_filter != 'all' and status_filter not in STATUS_BY_KEY:
+        status_filter = 'all'
+
     try:
-        # Parámetros de paginación y búsqueda
-        page = request.args.get('page', 1, type=int)
-        per_page = 20  # O el número que prefieras
-        search_query = request.args.get('q', '').lower()
-        
-        # Filtros adicionales
-        status_filter = request.args.get('status', 'all').lower()
-
-        # Obtener todas las llamadas
         query = Call.query
-
-        # Filtrar por estado si no es 'all'
         if status_filter != 'all':
-            query = query.filter_by(status=status_filter.capitalize())
-        
-        # Filtrar por término de búsqueda
+            query = query.filter(Call.status == STATUS_BY_KEY[status_filter])
         if search_query:
-            # Importa 'or_' si no lo has hecho: from sqlalchemy import or_
+            like = f'%{search_query}%'
             query = query.filter(or_(
-                Call.full_name.ilike(f'%{search_query}%'),
-                Call.sender_id.ilike(f'%{search_query}%'),
-                Call.phone.ilike(f'%{search_query}%'),
-                Call.resolution.ilike(f'%{search_query}%')
+                Call.full_name.ilike(like),
+                Call.sender_id.ilike(like),
+                Call.phone.ilike(like),
+                Call.resolution.ilike(like),
             ))
-
-        # Ordenar por fecha de creación de forma descendente y paginar
-        calls_pagination = query.order_by(Call.created_at.desc()).paginate(page=page, per_page=per_page, error_out=False)
-        
-        # Datos para el frontend
+        calls_pagination = query.order_by(Call.created_at.desc()).paginate(
+            page=page, per_page=PER_PAGE, error_out=False)
         paginated_calls = calls_pagination.items
         total_pages = calls_pagination.pages
         total_items = calls_pagination.total
-
     except Exception as e:
+        db.session.rollback()
         print(f"Error al cargar las llamadas: {e}")
-        paginated_calls = []
-        total_pages = 0
-        total_items = 0
-        search_query = ''
-        status_filter = 'all'
+        paginated_calls, total_pages, total_items = [], 0, 0
 
     return render_template(
         'call_manager.html',
@@ -127,70 +167,69 @@ def call_manager():
         total_pages=total_pages,
         total_items=total_items,
         search_query=search_query,
-        status_filter=status_filter
+        status_filter=status_filter,
     )
+
 
 @app.route('/calls/update/<int:call_id>', methods=['POST'])
 def update_call_status(call_id):
-    call = Call.query.get_or_404(call_id)
-    new_status = request.form.get('status')
-    resolution = request.form.get('resolution')
+    call = db.session.get(Call, call_id)
+    if call is None:
+        abort(404)
 
-    call.status = new_status
-    if new_status == 'Resolved' and not call.resolved_at:
-        call.resolved_at = datetime.utcnow()
-    
-    if resolution:
-        call.resolution = resolution
-    
-    db.session.commit()
-    return redirect(url_for('call_manager'))
-    
+    new_status = request.form.get('status')
+    if new_status in CALL_STATUSES:
+        call.status = new_status
+        if new_status == 'Resolved':
+            if not call.resolved_at:
+                call.resolved_at = datetime.utcnow()
+        else:
+            call.resolved_at = None
+
+    resolution = request.form.get('resolution')
+    if resolution is not None:
+        call.resolution = resolution.strip() or None
+
+    try:
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Error al actualizar la llamada {call_id}: {e}")
+
+    # Conserva los filtros y la página en los que estaba el agente.
+    return redirect(url_for(
+        'call_manager',
+        q=request.args.get('q') or None,
+        status=request.args.get('status') or None,
+        page=request.args.get('page', type=int) or None,
+    ))
+
+
 # --- Log Viewer Module ---
 @app.route('/logs')
 def log_viewer():
-    try:
-        if not os.path.exists(LOG_FILE) or os.path.getsize(LOG_FILE) == 0:
-            logs = []
-        else:
-            with open(LOG_FILE, 'r') as f:
-                logs = json.load(f)
+    logs = read_logs()
+    page = max(request.args.get('page', 1, type=int) or 1, 1)
+    search_query = request.args.get('q', '').strip().lower()
 
-        # Parámetros de paginación y búsqueda
-        page = request.args.get('page', 1, type=int)
-        per_page = 20 # Número de registros por página
-        search_query = request.args.get('q', '').lower()
+    def field(log, key):
+        value = log.get(key)
+        return str(value).lower() if value is not None else ''
 
-        # Filtrar los registros si hay una búsqueda
-        if search_query:
-            filtered_logs = [
-                log for log in logs
-                if search_query in log.get('sender_id', '').lower() or
-                    search_query in log.get('question', '').lower() or
-                    search_query in log.get('answer', '').lower() or
-                    search_query in log.get('category', '').lower()
-            ]
-        else:
-            filtered_logs = logs
+    if search_query:
+        logs = [
+            log for log in logs
+            if any(search_query in field(log, k) for k in ('sender_id', 'question', 'answer', 'category', 'employee_id'))
+        ]
 
-        # Ordenar los registros por fecha de forma descendente
-        filtered_logs.sort(key=lambda x: x.get('timestamp', ''), reverse=True)
+    logs.sort(key=lambda x: str(x.get('timestamp') or ''), reverse=True)
 
-        # Calcular los índices para la paginación
-        total_items = len(filtered_logs)
-        start = (page - 1) * per_page
-        end = start + per_page
-        paginated_logs = filtered_logs[start:end]
-        
-        # Datos para el frontend
-        total_pages = (total_items + per_page - 1) // per_page
-        
-    except (json.JSONDecodeError, FileNotFoundError):
-        paginated_logs = []
-        total_items = 0
-        total_pages = 0
-        search_query = ''
-        page = 1
+    total_items = len(logs)
+    total_pages = (total_items + PER_PAGE - 1) // PER_PAGE
+    if total_pages and page > total_pages:
+        page = total_pages
+    start = (page - 1) * PER_PAGE
+    paginated_logs = logs[start:start + PER_PAGE]
 
     return render_template(
         'log_viewer.html',
@@ -198,152 +237,143 @@ def log_viewer():
         page=page,
         total_pages=total_pages,
         total_items=total_items,
-        search_query=search_query
+        search_query=search_query,
     )
 
-# --- NUEVO: Dashboard de Estadísticas ---
+
+# --- Dashboard de Estadísticas ---
 @app.route('/dashboard/stats')
 def dashboard_stats():
     return render_template('dashboard_stats.html')
 
+
 # --- Enlace a Whatsapp ---
 @app.route('/whatsapp_link')
 def whatsapp_link():
-    return render_template('whatsapp_link.html')
+    return render_template('whatsapp_link.html', whatsapp_bot_url=WHATSAPP_BOT_URL)
+
+
+def get_date_range(filter_type, start_date_str, end_date_str):
+    """Rango [inicio, fin) en la zona horaria local, o (None, None) para todo el historial."""
+    today = datetime.now(LOCAL_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    tomorrow = today + timedelta(days=1)
+    if filter_type == 'daily':
+        return today, tomorrow
+    if filter_type == 'weekly':
+        return tomorrow - timedelta(days=7), tomorrow
+    if filter_type == 'monthly':
+        return tomorrow - timedelta(days=30), tomorrow
+    if filter_type == 'custom':
+        start = datetime.strptime(start_date_str or '', '%Y-%m-%d').replace(tzinfo=LOCAL_TZ)
+        end = datetime.strptime(end_date_str or '', '%Y-%m-%d').replace(tzinfo=LOCAL_TZ) + timedelta(days=1)
+        if end <= start:
+            raise ValueError('La fecha final debe ser posterior a la inicial.')
+        return start, end
+    return None, None
+
 
 @app.route('/dashboard/statsdata', methods=['GET'])
 def get_stats():
-    # Get filter parameters from the request
-    filter_type = request.args.get('filter', 'daily')
-    start_date_str = request.args.get('start_date')
-    end_date_str = request.args.get('end_date')
+    try:
+        start_date, end_date = get_date_range(
+            request.args.get('filter', 'daily'),
+            request.args.get('start_date'),
+            request.args.get('end_date'),
+        )
+    except ValueError:
+        return jsonify({'error': 'Rango de fechas inválido.'}), 400
 
-    start_date = None
-    end_date = None
-
-    if filter_type == 'daily':
-        start_date = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-        end_date = start_date + timedelta(days=1)
-    elif filter_type == 'weekly':
-        end_date = datetime.now() + timedelta(days=1)
-        start_date = end_date - timedelta(days=7)
-    elif filter_type == 'monthly':
-        end_date = datetime.now() + timedelta(days=1)
-        start_date = end_date - timedelta(days=30)
-    elif filter_type == 'custom' and start_date_str and end_date_str:
-        start_date = datetime.strptime(start_date_str, '%Y-%m-%d')
-        end_date = datetime.strptime(end_date_str, '%Y-%m-%d') + timedelta(days=1)
-    
-    # Print dates to help with debugging
-    print(f"Filtering logs from {start_date} to {end_date}")
-
-    # 1. Calls data
+    # 1. Calls data (created_at se guarda en UTC sin zona horaria)
     call_query = db.session.query(Call)
     if start_date and end_date:
-        call_query = call_query.filter(Call.created_at.between(start_date, end_date))
-    
+        utc_start = start_date.astimezone(timezone.utc).replace(tzinfo=None)
+        utc_end = end_date.astimezone(timezone.utc).replace(tzinfo=None)
+        call_query = call_query.filter(Call.created_at >= utc_start, Call.created_at < utc_end)
     calls = call_query.all()
-    
-    call_status_counts = {
-        'Pending': 0,
-        'In Progress': 0,
-        'Resolved': 0
-    }
+
+    call_status_counts = {status: 0 for status in CALL_STATUSES}
     for call in calls:
         if call.status in call_status_counts:
             call_status_counts[call.status] += 1
-    
+
     # 2. Logs data
-    try:
-        if not os.path.exists(LOG_FILE) or os.path.getsize(LOG_FILE) == 0:
-            logs = []
-        else:
-            with open(LOG_FILE, 'r') as f:
-                logs = json.load(f)
-    except (json.JSONDecodeError, FileNotFoundError):
-        logs = []
-    
-    # Filter logs by date range if provided
-    filtered_logs = []
+    logs = read_logs()
     if start_date and end_date:
-        # Check if start_date has timezone info, if not, assume UTC for comparison
-        if start_date.tzinfo is None:
-            # You might need to adjust this depending on your server's timezone
-            # For this example, let's assume logs are in UTC
-            aware_start_date = start_date.replace(tzinfo=timezone.utc)
-            aware_end_date = end_date.replace(tzinfo=timezone.utc)
-        else:
-            aware_start_date = start_date
-            aware_end_date = end_date
-        
+        filtered_logs = []
         for log in logs:
-            if 'timestamp' in log:
-                try:
-                    # FIX: Use datetime.fromisoformat() to handle the full timestamp
-                    log_timestamp = datetime.fromisoformat(log['timestamp'])
-                    
-                    # Check if the log's timestamp falls within the specified range
-                    if aware_start_date <= log_timestamp < aware_end_date:
-                        filtered_logs.append(log)
-                except ValueError:
-                    # Skips logs with a bad timestamp format, but prints a message for debugging
-                    print(f"Skipping log with invalid timestamp format: {log.get('timestamp')}")
-                    continue
-    
-    # Aggregate log data
+            ts = parse_log_timestamp(log.get('timestamp'))
+            if ts and start_date <= ts < end_date:
+                filtered_logs.append(log)
+    else:
+        filtered_logs = logs
+
     log_category_counts = {}
     for log in filtered_logs:
-        category = log.get('category', 'unknown')
-        if category in log_category_counts:
-            log_category_counts[category] += 1
-        else:
-            log_category_counts[category] = 1
+        category = log.get('category') or 'unknown'
+        log_category_counts[category] = log_category_counts.get(category, 0) + 1
 
-    # Additional metric: average resolution time for calls
-    resolved_calls = [call for call in calls if call.status == 'Resolved' and call.resolved_at]
-    total_resolution_time = sum([
+    resolution_times = [
         (call.resolved_at - call.created_at).total_seconds()
-        for call in resolved_calls
-    ])
-    avg_resolution_time = total_resolution_time / len(resolved_calls) if resolved_calls else 0
-    
-    # Prepare data for charts
-    stats = {
+        for call in calls
+        if call.status == 'Resolved' and call.resolved_at and call.created_at
+    ]
+    avg_resolution_time = sum(resolution_times) / len(resolution_times) if resolution_times else 0
+
+    return jsonify({
         'call_status_data': list(call_status_counts.values()),
         'call_status_labels': list(call_status_counts.keys()),
         'log_category_data': list(log_category_counts.values()),
         'log_category_labels': list(log_category_counts.keys()),
         'total_calls': len(calls),
         'total_logs': len(filtered_logs),
-        'avg_resolution_time_seconds': avg_resolution_time
-    }
+        'avg_resolution_time_seconds': avg_resolution_time,
+    })
 
-    return jsonify(stats)
 
 # --- API Endpoint for the Chatbot ---
 @app.route('/api/schedule_call', methods=['POST'])
 def api_schedule_call():
-    data = request.json
-    sender_id = data.get('sender', 'unknown')
-    full_name = data.get('full_name')
-    phone = data.get('phone')
-    preferred_time = data.get('preferred_time')
+    if INTERNAL_API_TOKEN:
+        provided = request.headers.get('X-API-Token', '')
+        if not hmac.compare_digest(provided, INTERNAL_API_TOKEN):
+            return jsonify({'message': 'Unauthorized'}), 401
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'message': 'Invalid JSON body'}), 400
+
+    def clean(key, max_len):
+        value = data.get(key)
+        return str(value).strip()[:max_len] if value is not None else ''
+
+    sender_id = clean('sender', 200) or 'unknown'
+    full_name = clean('full_name', 200)
+    phone = clean('phone', 50)
+    preferred_time = clean('preferred_time', 100)
 
     if not all([full_name, phone, preferred_time]):
         return jsonify({'message': 'Missing required fields'}), 400
 
-    new_call = Call(
-        sender_id=sender_id,
-        full_name=full_name,
-        phone=phone,
-        preferred_time=preferred_time
-    )
-    db.session.add(new_call)
-    db.session.commit()
-    
+    try:
+        db.session.add(Call(
+            sender_id=sender_id,
+            full_name=full_name,
+            phone=phone,
+            preferred_time=preferred_time,
+        ))
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Error al guardar la llamada: {e}")
+        return jsonify({'message': 'Could not schedule call'}), 500
+
     return jsonify({'message': 'Call scheduled successfully'}), 201
 
+
 if __name__ == '__main__':
-    with app.app_context():
-        create_predefined_users()
-    app.run(debug=True, port=8000) # Run this on a different port than your backend API
+    create_predefined_users()
+    app.run(
+        host=os.getenv('WEB_HOST', '127.0.0.1'),
+        port=int(os.getenv('WEB_PORT', '8000')),
+        debug=os.getenv('FLASK_DEBUG', '0') == '1',
+    )

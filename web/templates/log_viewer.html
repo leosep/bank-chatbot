@@ -34,7 +34,7 @@
         {% endfor %}
     </div>
 
-    {% if logs %}
+    {% if total_pages > 1 %}
     <div class="pagination">
         {% if page > 1 %}
         <a href="{{ url_for('log_viewer', page=page-1, q=search_query) }}" class="page-link">&laquo; Anterior</a>

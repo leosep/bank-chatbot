@@ -12,7 +12,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     resolutionForms.forEach(form => {
         const resolutionTextarea = form.querySelector('textarea[name="resolution"]');
-        if (resolutionTextarea.value.trim() !== '') {
+        if (resolutionTextarea && resolutionTextarea.value.trim() !== '') {
             form.style.display = 'flex'; // Muestra el formulario si ya hay una resolución
         } else {
             form.style.display = 'none'; // Oculta el formulario si está vacío

@@ -67,32 +67,59 @@
             }
         });
 
+        let callStatusChartInstance = null;
+        let logCategoryChartInstance = null;
+
         const fetchAndRenderStats = async () => {
+            if (filterType.value === 'custom') {
+                const start = document.getElementById('start-date').value;
+                const end = document.getElementById('end-date').value;
+                if (!start || !end) {
+                    alert('Selecciona la fecha inicial y la final.');
+                    return;
+                }
+                if (end < start) {
+                    alert('La fecha final debe ser igual o posterior a la inicial.');
+                    return;
+                }
+            }
             const formData = new FormData(filterForm);
             const params = new URLSearchParams(formData).toString();
-            const response = await fetch(`/dashboard/statsdata?${params}`);
-            const data = await response.json();
-            
+            let data;
+            try {
+                const response = await fetch(`/dashboard/statsdata?${params}`, { credentials: 'same-origin' });
+                if (response.status === 401) {
+                    window.location.href = '/login';
+                    return;
+                }
+                data = await response.json();
+                if (!response.ok) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
+                }
+            } catch (err) {
+                console.error('Error cargando estadísticas:', err);
+                alert('No se pudieron cargar las estadísticas: ' + err.message);
+                return;
+            }
+
             // Update metric cards
             document.getElementById('total-calls-metric').textContent = data.total_calls;
             document.getElementById('total-logs-metric').textContent = data.total_logs;
-            document.getElementById('avg-resolution-metric').textContent = `${Math.round(data.avg_resolution_time_seconds)}s`;
+            document.getElementById('avg-resolution-metric').textContent = `${Math.round(data.avg_resolution_time_seconds || 0)}s`;
 
             // Render charts
+            if (typeof Chart === 'undefined') {
+                console.error('Chart.js no se pudo cargar.');
+                return;
+            }
             renderCallStatusChart(data.call_status_data, data.call_status_labels);
             renderLogCategoryChart(data.log_category_data, data.log_category_labels);
         };
-        
+
         filterForm.addEventListener('submit', (e) => {
             e.preventDefault();
             fetchAndRenderStats();
         });
-
-        // Initial render
-        fetchAndRenderStats();
-
-        let callStatusChartInstance = null;
-        let logCategoryChartInstance = null;
 
         const renderCallStatusChart = (data, labels) => {
             if (callStatusChartInstance) {
@@ -159,6 +186,9 @@
                 }
             });
         };
+
+        // Initial render
+        fetchAndRenderStats();
     });
 </script>
 {% endblock %}

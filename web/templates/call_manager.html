@@ -19,7 +19,7 @@
 
     <div class="call-list">
         {% for call in calls %}
-        <div class="call-card {{ call.status.lower().replace(' ', '-') }}">
+        <div class="call-card {{ (call.status or 'pending').lower().replace(' ', '-') }}">
             <div class="call-header">
                 <h3>Llamada de {{ call.full_name }}</h3>
                 <span class="status-badge">{{ call.status }}</span>
@@ -28,20 +28,20 @@
                 <p><strong>ID de Usuario:</strong> {{ call.sender_id }}</p>
                 <p><strong>Teléfono:</strong> {{ call.phone }}</p>
                 <p><strong>Hora Preferida:</strong> {{ call.preferred_time }}</p>
-                <p><strong>Solicitado:</strong> {{ call.created_at.strftime('%Y-%m-%d %H:%M') }}</p>
+                <p><strong>Solicitado:</strong> {{ call.created_at.strftime('%Y-%m-%d %H:%M') if call.created_at else '-' }}</p>
                 {% if call.resolution %}
                 <p class="resolution-text"><strong>Resolución:</strong> {{ call.resolution }}</p>
                 {% endif %}
             </div>
             <div class="call-actions">
-                <form action="{{ url_for('update_call_status', call_id=call.id, q=search_query, status=status_filter) }}" method="post">
+                <form action="{{ url_for('update_call_status', call_id=call.id, q=search_query, status=status_filter, page=page) }}" method="post">
                     <div><label for="status-{{ call.id }}">Cambiar Estado:</label>
                     <select name="status" id="status-{{ call.id }}" onchange="this.form.submit()">
                         <option value="Pending" {% if call.status == 'Pending' %}selected{% endif %}>Pendiente</option>
                         <option value="In Progress" {% if call.status == 'In Progress' %}selected{% endif %}>En Progreso</option>
                         <option value="Resolved" {% if call.status == 'Resolved' %}selected{% endif %}>Resuelto</option>
                     </select></div><br /><br />
-                    <div><textarea name="resolution" placeholder="Digitar resolución...">{{ call.resolution }}</textarea></div><br /><br />
+                    <div><textarea name="resolution" placeholder="Digitar resolución...">{{ call.resolution or '' }}</textarea></div><br /><br />
                     <div><button type="submit">Guardar Resolución</button></div>
                 </form>
             </div>
