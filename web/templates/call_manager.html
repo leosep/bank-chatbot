@@ -1,72 +1,105 @@
 {% extends "base.html" %}
-{% block title %}Gestionar Llamadas{% endblock %}
+{% block title %}Llamadas{% endblock %}
 {% block content %}
-<div class="content-wrapper">
-    <h2>📞 Gestión de Llamadas Pendientes</h2>
+<div class="page-header">
+    <div>
+        <h1>Gestión de llamadas</h1>
+        <p>Solicitudes de contacto agendadas desde el asistente virtual.</p>
+    </div>
+</div>
 
-    <div class="call-filters">
-        <form action="{{ url_for('call_manager') }}" method="GET">
-            <input type="text" name="q" placeholder="Buscar por nombre, teléfono, ID..." value="{{ search_query }}">
-            <select name="status">
-                <option value="all" {% if status_filter == 'all' %}selected{% endif %}>Todos</option>
-                <option value="Pending" {% if status_filter == 'pending' %}selected{% endif %}>Pendientes</option>
-                <option value="In Progress" {% if status_filter == 'in progress' %}selected{% endif %}>En Progreso</option>
-                <option value="Resolved" {% if status_filter == 'resolved' %}selected{% endif %}>Resueltas</option>
+<section class="panel">
+    <div class="panel-header">
+        <form class="toolbar" action="{{ url_for('call_manager') }}" method="GET">
+            <input class="input search" type="search" name="q" placeholder="Buscar por nombre, teléfono, ID o resolución" value="{{ search_query }}">
+            <select class="select" name="status" aria-label="Estado">
+                <option value="all" {% if status_filter == 'all' %}selected{% endif %}>Todos los estados</option>
+                {% for s in call_statuses %}
+                <option value="{{ s }}" {% if status_filter == s.lower() %}selected{% endif %}>{{ status_labels[s] }}</option>
+                {% endfor %}
             </select>
-            <button type="submit">Filtrar</button>
+            <button type="submit" class="btn"><i class="fa-solid fa-filter"></i> Filtrar</button>
+            {% if search_query or status_filter != 'all' %}
+            <a href="{{ url_for('call_manager') }}" class="btn btn-ghost">Limpiar</a>
+            {% endif %}
         </form>
+        <span class="meta">{{ total_items }} resultado{{ '' if total_items == 1 else 's' }}</span>
     </div>
 
-    <div class="call-list">
-        {% for call in calls %}
-        <div class="call-card {{ (call.status or 'pending').lower().replace(' ', '-') }}">
-            <div class="call-header">
-                <h3>Llamada de {{ call.full_name }}</h3>
-                <span class="status-badge">{{ call.status }}</span>
-            </div>
-            <div class="call-body">
-                <p><strong>ID de Usuario:</strong> {{ call.sender_id }}</p>
-                <p><strong>Teléfono:</strong> {{ call.phone }}</p>
-                <p><strong>Hora Preferida:</strong> {{ call.preferred_time }}</p>
-                <p><strong>Solicitado:</strong> {{ call.created_at.strftime('%Y-%m-%d %H:%M') if call.created_at else '-' }}</p>
-                {% if call.resolution %}
-                <p class="resolution-text"><strong>Resolución:</strong> {{ call.resolution }}</p>
-                {% endif %}
-            </div>
-            <div class="call-actions">
-                <form action="{{ url_for('update_call_status', call_id=call.id, q=search_query, status=status_filter, page=page) }}" method="post">
-                    <div><label for="status-{{ call.id }}">Cambiar Estado:</label>
-                    <select name="status" id="status-{{ call.id }}" onchange="this.form.submit()">
-                        <option value="Pending" {% if call.status == 'Pending' %}selected{% endif %}>Pendiente</option>
-                        <option value="In Progress" {% if call.status == 'In Progress' %}selected{% endif %}>En Progreso</option>
-                        <option value="Resolved" {% if call.status == 'Resolved' %}selected{% endif %}>Resuelto</option>
-                    </select></div><br /><br />
-                    <div><textarea name="resolution" placeholder="Digitar resolución...">{{ call.resolution or '' }}</textarea></div><br /><br />
-                    <div><button type="submit">Guardar Resolución</button></div>
-                </form>
-            </div>
-        </div>
-        {% else %}
-        <p class="no-calls">🎉 ¡No hay llamadas que coincidan con los filtros!</p>
-        {% endfor %}
+    {% if calls %}
+    <div class="table-wrap">
+        <table class="data">
+            <thead>
+                <tr>
+                    <th>Colaborador</th>
+                    <th>Contacto</th>
+                    <th>Solicitada</th>
+                    <th>Estado</th>
+                    <th>Resolución</th>
+                    <th class="text-right">Acciones</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for call in calls %}
+            <tr>
+                <td>
+                    <div class="cell-primary">{{ call.full_name }}</div>
+                    <div class="cell-sub" title="{{ call.sender_id }}">ID {{ call.sender_id.split('@')[0] }}</div>
+                </td>
+                <td>
+                    <div class="nowrap">{{ call.phone }}</div>
+                    <div class="cell-sub">{{ call.preferred_time }}</div>
+                </td>
+                <td class="nowrap">
+                    <div>{{ call.created_at | localtime('%d/%m/%Y') }}</div>
+                    <div class="cell-sub">{{ call.created_at | localtime('%H:%M') }}</div>
+                </td>
+                <td><span class="badge {{ call.status | status_class }}">{{ call.status | status_label }}</span></td>
+                <td>{% if call.resolution %}<span class="clamp">{{ call.resolution }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+                <td class="text-right">
+                    <button type="button" class="btn btn-secondary btn-sm" data-toggle-editor="editor-{{ call.id }}" aria-expanded="false" title="Gestionar llamada">
+                        <i class="fa-solid fa-pen"></i> Gestionar
+                    </button>
+                </td>
+            </tr>
+            <tr class="editor-row" id="editor-{{ call.id }}" hidden>
+                <td colspan="6">
+                    <form class="call-editor" action="{{ url_for('update_call_status', call_id=call.id, q=search_query or None, status=status_filter, page=page) }}" method="post">
+                        <div class="form-group">
+                            <label for="status-{{ call.id }}">Estado</label>
+                            <select class="select" name="status" id="status-{{ call.id }}">
+                                {% for s in call_statuses %}
+                                <option value="{{ s }}" {% if call.status == s %}selected{% endif %}>{{ status_labels[s] }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="resolution-{{ call.id }}">Resolución</label>
+                            <textarea class="input" name="resolution" id="resolution-{{ call.id }}" rows="2" placeholder="Describe cómo se atendió la solicitud...">{{ call.resolution or '' }}</textarea>
+                        </div>
+                        <div class="toolbar">
+                            <button type="button" class="btn btn-ghost" data-toggle-editor="editor-{{ call.id }}">Cancelar</button>
+                            <button type="submit" class="btn"><i class="fa-solid fa-floppy-disk"></i> Guardar</button>
+                        </div>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
     </div>
+    {% else %}
+    <div class="empty-state"><i class="fa-solid fa-inbox"></i>No hay llamadas que coincidan con los filtros.</div>
+    {% endif %}
 
     {% if total_pages > 1 %}
-    <div class="pagination">
-        {% if page > 1 %}
-        <a href="{{ url_for('call_manager', page=page-1, q=search_query, status=status_filter) }}" class="page-link">&laquo; Anterior</a>
-        {% else %}
-        <span class="page-link disabled">&laquo; Anterior</span>
-        {% endif %}
-        
+    <div class="panel-footer">
         <span>Página {{ page }} de {{ total_pages }}</span>
-
-        {% if page < total_pages %}
-        <a href="{{ url_for('call_manager', page=page+1, q=search_query, status=status_filter) }}" class="page-link">Siguiente &raquo;</a>
-        {% else %}
-        <span class="page-link disabled">Siguiente &raquo;</span>
-        {% endif %}
+        <nav class="pagination">
+            <a href="{{ url_for('call_manager', page=page-1, q=search_query or None, status=status_filter) }}" class="page-link {{ 'disabled' if page <= 1 }}" aria-label="Anterior"><i class="fa-solid fa-chevron-left"></i></a>
+            <a href="{{ url_for('call_manager', page=page+1, q=search_query or None, status=status_filter) }}" class="page-link {{ 'disabled' if page >= total_pages }}" aria-label="Siguiente"><i class="fa-solid fa-chevron-right"></i></a>
+        </nav>
     </div>
     {% endif %}
-</div>
+</section>
 {% endblock %}

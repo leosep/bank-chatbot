@@ -1,117 +1,166 @@
 {% extends "base.html" %}
-{% block title %}Estadísticas del Dashboard{% endblock %}
+{% block title %}Estadísticas{% endblock %}
 {% block content %}
-<div class="content-wrapper">
-    <h2>📈 Dashboard de Estadísticas</h2>
-
-    <div class="filter-section">
-        <form id="stats-filter-form">
-            <div class="filter-group">
-                <label for="filter-type">Filtrar por:</label>
-                <select id="filter-type" name="filter">
-                    <option value="daily">Hoy</option>
-                    <option value="weekly">Últimos 7 días</option>
-                    <option value="monthly">Últimos 30 días</option>
-                    <option value="custom">Rango de fechas</option>
-                </select>
-            </div>
-            <div class="filter-group custom-date-range" style="display: none;">
-                <label for="start-date">Desde:</label>
-                <input type="date" id="start-date" name="start_date">
-                <label for="end-date">Hasta:</label>
-                <input type="date" id="end-date" name="end_date">
-            </div>
-            <button type="submit">Aplicar Filtros</button>
-        </form>
+<div class="page-header">
+    <div>
+        <h1>Estadísticas</h1>
+        <p>Indicadores de llamadas y conversaciones por período.</p>
     </div>
+    <form id="stats-filter-form" class="toolbar">
+        <select class="select" id="filter-type" name="filter" aria-label="Período">
+            <option value="daily">Hoy</option>
+            <option value="weekly">Últimos 7 días</option>
+            <option value="monthly">Últimos 30 días</option>
+            <option value="custom">Rango personalizado</option>
+        </select>
+        <div class="custom-date-range">
+            <input class="input" type="date" id="start-date" name="start_date" aria-label="Desde">
+            <span class="muted">a</span>
+            <input class="input" type="date" id="end-date" name="end_date" aria-label="Hasta">
+        </div>
+        <button type="submit" class="btn"><i class="fa-solid fa-rotate"></i> Aplicar</button>
+    </form>
+</div>
 
-    <div class="stats-grid">
-        <div class="stats-card total-calls">
-            <h3>Total de Llamadas</h3>
-            <p id="total-calls-metric">0</p>
-        </div>
-        <div class="stats-card total-logs">
-            <h3>Total de Registros</h3>
-            <p id="total-logs-metric">0</p>
-        </div>
-        <div class="stats-card avg-resolution-time">
-            <h3>Tiempo Promedio de Resolución</h3>
-            <p id="avg-resolution-metric">0s</p>
-        </div>
+<div class="alert alert-error" id="stats-error" hidden></div>
+
+<div class="kpi-grid">
+    <div class="kpi">
+        <div class="kpi-label">Total de llamadas</div>
+        <div class="kpi-value" id="total-calls-metric">–</div>
+        <div class="kpi-hint">Solicitadas en el período</div>
     </div>
-
-    <div class="charts-container">
-        <div class="chart-card">
-            <h3>Estado de Llamadas</h3>
-            <canvas id="callStatusChart"></canvas>
-        </div>
-        <div class="chart-card">
-            <h3>Conversaciones por Categoría</h3>
-            <canvas id="logCategoryChart"></canvas>
-        </div>
+    <div class="kpi blue">
+        <div class="kpi-label">Conversaciones</div>
+        <div class="kpi-value" id="total-logs-metric">–</div>
+        <div class="kpi-hint">Mensajes atendidos por el bot</div>
+    </div>
+    <div class="kpi green">
+        <div class="kpi-label">Tiempo medio de resolución</div>
+        <div class="kpi-value" id="avg-resolution-metric">–</div>
+        <div class="kpi-hint">Desde la solicitud hasta resolverla</div>
     </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<div class="chart-grid">
+    <section class="panel">
+        <div class="panel-header"><h2>Llamadas por estado</h2></div>
+        <div class="panel-body"><div class="chart-box"><canvas id="callStatusChart"></canvas><div class="chart-empty" hidden>Sin llamadas en el período seleccionado.</div></div></div>
+    </section>
+    <section class="panel">
+        <div class="panel-header"><h2>Conversaciones por categoría</h2></div>
+        <div class="panel-body"><div class="chart-box"><canvas id="logCategoryChart"></canvas><div class="chart-empty" hidden>Sin conversaciones en el período seleccionado.</div></div></div>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
     document.addEventListener('DOMContentLoaded', () => {
         const filterForm = document.getElementById('stats-filter-form');
         const filterType = document.getElementById('filter-type');
         const customDateRange = document.querySelector('.custom-date-range');
-        
-        filterType.addEventListener('change', () => {
-            if (filterType.value === 'custom') {
-                customDateRange.style.display = 'flex';
-            } else {
-                customDateRange.style.display = 'none';
-            }
-        });
-
+        const errorBox = document.getElementById('stats-error');
         let callStatusChartInstance = null;
         let logCategoryChartInstance = null;
 
+        const showError = (msg) => {
+            errorBox.textContent = msg;
+            errorBox.hidden = !msg;
+        };
+
+        const formatDuration = (seconds) => {
+            seconds = Math.round(seconds || 0);
+            if (seconds <= 0) return '–';
+            const d = Math.floor(seconds / 86400);
+            const h = Math.floor((seconds % 86400) / 3600);
+            const m = Math.floor((seconds % 3600) / 60);
+            if (d) return `${d} d ${h} h`;
+            if (h) return `${h} h ${m} min`;
+            return `${Math.max(m, 1)} min`;
+        };
+
+        filterType.addEventListener('change', () => {
+            customDateRange.classList.toggle('visible', filterType.value === 'custom');
+        });
+
+        if (window.Chart) {
+            Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+            Chart.defaults.color = '#5b6879';
+        }
+
+        const renderCallStatusChart = (data, labels) => {
+            if (callStatusChartInstance) callStatusChartInstance.destroy();
+            callStatusChartInstance = new Chart(document.getElementById('callStatusChart'), {
+                type: 'doughnut',
+                data: {
+                    labels,
+                    datasets: [{ data, backgroundColor: ['#b7791f', '#1f5fbf', '#237a4b'], borderWidth: 0 }]
+                },
+                options: {
+                    maintainAspectRatio: false,
+                    cutout: '62%',
+                    plugins: { legend: { position: 'right', labels: { boxWidth: 12, padding: 16 } } }
+                }
+            });
+        };
+
+        const renderLogCategoryChart = (data, labels) => {
+            if (logCategoryChartInstance) logCategoryChartInstance.destroy();
+            logCategoryChartInstance = new Chart(document.getElementById('logCategoryChart'), {
+                type: 'bar',
+                data: {
+                    labels,
+                    datasets: [{ label: 'Conversaciones', data, backgroundColor: '#1f5fbf', borderRadius: 4, maxBarThickness: 22 }]
+                },
+                options: {
+                    indexAxis: 'y',
+                    maintainAspectRatio: false,
+                    scales: {
+                        x: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: '#eef1f5' } },
+                        y: { grid: { display: false } }
+                    },
+                    plugins: { legend: { display: false } }
+                }
+            });
+        };
+
         const fetchAndRenderStats = async () => {
+            showError('');
             if (filterType.value === 'custom') {
                 const start = document.getElementById('start-date').value;
                 const end = document.getElementById('end-date').value;
-                if (!start || !end) {
-                    alert('Selecciona la fecha inicial y la final.');
-                    return;
-                }
-                if (end < start) {
-                    alert('La fecha final debe ser igual o posterior a la inicial.');
-                    return;
-                }
+                if (!start || !end) return showError('Selecciona la fecha inicial y la final.');
+                if (end < start) return showError('La fecha final debe ser igual o posterior a la inicial.');
             }
-            const formData = new FormData(filterForm);
-            const params = new URLSearchParams(formData).toString();
+            const params = new URLSearchParams(new FormData(filterForm)).toString();
             let data;
             try {
-                const response = await fetch(`/dashboard/statsdata?${params}`, { credentials: 'same-origin' });
+                const response = await fetch(`{{ url_for('get_stats') }}?${params}`, { credentials: 'same-origin' });
                 if (response.status === 401) {
-                    window.location.href = '/login';
+                    window.location.href = '{{ url_for('login') }}';
                     return;
                 }
                 data = await response.json();
-                if (!response.ok) {
-                    throw new Error(data.error || `HTTP ${response.status}`);
-                }
+                if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
             } catch (err) {
                 console.error('Error cargando estadísticas:', err);
-                alert('No se pudieron cargar las estadísticas: ' + err.message);
-                return;
+                return showError('No se pudieron cargar las estadísticas: ' + err.message);
             }
 
-            // Update metric cards
             document.getElementById('total-calls-metric').textContent = data.total_calls;
             document.getElementById('total-logs-metric').textContent = data.total_logs;
-            document.getElementById('avg-resolution-metric').textContent = `${Math.round(data.avg_resolution_time_seconds || 0)}s`;
+            document.getElementById('avg-resolution-metric').textContent = formatDuration(data.avg_resolution_time_seconds);
 
-            // Render charts
-            if (typeof Chart === 'undefined') {
-                console.error('Chart.js no se pudo cargar.');
-                return;
-            }
+            const setEmpty = (canvasId, values) => {
+                const empty = !values || values.reduce((a, b) => a + b, 0) === 0;
+                document.getElementById(canvasId).parentElement.querySelector('.chart-empty').hidden = !empty;
+            };
+            setEmpty('callStatusChart', data.call_status_data);
+            setEmpty('logCategoryChart', data.log_category_data);
+
+            if (!window.Chart) return showError('No se pudo cargar la librería de gráficos.');
             renderCallStatusChart(data.call_status_data, data.call_status_labels);
             renderLogCategoryChart(data.log_category_data, data.log_category_labels);
         };
@@ -121,73 +170,6 @@
             fetchAndRenderStats();
         });
 
-        const renderCallStatusChart = (data, labels) => {
-            if (callStatusChartInstance) {
-                callStatusChartInstance.destroy();
-            }
-            const ctx = document.getElementById('callStatusChart').getContext('2d');
-            callStatusChartInstance = new Chart(ctx, {
-                type: 'pie',
-                data: {
-                    labels: labels,
-                    datasets: [{
-                        data: data,
-                        backgroundColor: ['#f39c12', '#3498db', '#2ecc71']
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    plugins: {
-                        legend: {
-                            position: 'top',
-                        },
-                        title: {
-                            display: true,
-                            text: 'Distribución de Llamadas por Estado'
-                        }
-                    }
-                }
-            });
-        };
-
-        const renderLogCategoryChart = (data, labels) => {
-            if (logCategoryChartInstance) {
-                logCategoryChartInstance.destroy();
-            }
-            const ctx = document.getElementById('logCategoryChart').getContext('2d');
-            logCategoryChartInstance = new Chart(ctx, {
-                type: 'bar',
-                data: {
-                    labels: labels,
-                    datasets: [{
-                        label: 'Número de Conversaciones',
-                        data: data,
-                        backgroundColor: '#8e44ad',
-                        borderColor: '#732d8c',
-                        borderWidth: 1
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    scales: {
-                        y: {
-                            beginAtZero: true
-                        }
-                    },
-                    plugins: {
-                        legend: {
-                            display: false
-                        },
-                        title: {
-                            display: true,
-                            text: 'Conversaciones por Categoría'
-                        }
-                    }
-                }
-            });
-        };
-
-        // Initial render
         fetchAndRenderStats();
     });
 </script>

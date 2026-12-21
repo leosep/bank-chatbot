@@ -212,84 +212,91 @@ function checkResetToken(req, res) {
     if (!RESET_TOKEN) return true;
     const token = req.query.token || req.body?.token;
     if (token === RESET_TOKEN) return true;
-    res.status(403).send('<h1>Forbidden</h1>');
+    res.status(403).send(renderPage(cardHeader('err', 'Acceso denegado')
+        + '<div class="card-body"><p class="lead">Falta el token de autorización para esta acción.</p></div>', false));
     return false;
 }
 
-function renderPage(content, autoRefresh) {
+function renderPage(content, autoRefresh, title = 'Conexión WhatsApp') {
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="es">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     ${autoRefresh ? '<meta http-equiv="refresh" content="5">' : ''}
-    <title>WhatsApp Bot Device Linking</title>
+    <title>${title} · Banco</title>
     <style>
+        *, *::before, *::after { box-sizing: border-box; }
         body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background-color: #f0f2f5;
-            margin: 0;
-            padding: 0;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            height: 100vh;
-            color: #333;
-        }
-        .container {
-            background: white;
-            border-radius: 8px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-            padding: 40px;
-            text-align: center;
-            max-width: 400px;
-            width: 100%;
-        }
-        h1 {
-            color: #25D366;
-            margin-bottom: 20px;
-        }
-        .status {
-            margin: 20px 0;
-        }
-        .qr-code {
-            margin: 20px 0;
-        }
-        .qr-code img {
-            max-width: 256px;
-            width: 100%;
-            height: auto;
-        }
-        .instructions {
+            font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
             font-size: 14px;
-            color: #666;
-            margin: 20px 0;
-            line-height: 1.5;
+            background: #f7f9fc;
+            color: #1b2430;
+            margin: 0;
+            min-height: 100vh;
+            display: grid;
+            place-items: center;
+            padding: 24px;
         }
-        .reset-link {
-            display: inline-block;
-            background: #25D366;
-            color: white;
-            padding: 10px 20px;
-            text-decoration: none;
-            border: none;
-            border-radius: 4px;
-            margin-top: 20px;
-            font-size: 16px;
-            cursor: pointer;
+        .card {
+            background: #fff;
+            border: 1px solid #e3e8ef;
+            border-radius: 6px;
+            box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
+            width: 100%;
+            max-width: 460px;
         }
-        .reset-link:hover {
-            background: #128C7E;
+        .card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 14px 18px;
+            border-bottom: 1px solid #e3e8ef;
         }
+        .card-header h1 { font-size: 15px; font-weight: 600; margin: 0; }
+        .card-body { padding: 24px 18px; text-align: center; }
+        .badge {
+            display: inline-flex; align-items: center; gap: 6px;
+            padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+        }
+        .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+        .badge.ok { background: #e3f4ea; color: #237a4b; }
+        .badge.wait { background: #fdf3e1; color: #b7791f; }
+        .badge.info { background: #e7f0fc; color: #1f5fbf; }
+        .badge.err { background: #fdecea; color: #b42318; }
+        .lead { margin: 0 0 16px; color: #3d4a5c; }
+        .qr-code img { width: 100%; max-width: 240px; height: auto; border: 1px solid #e3e8ef; border-radius: 6px; padding: 8px; }
+        ol.steps { text-align: left; color: #5b6879; margin: 16px auto 0; padding-left: 20px; max-width: 340px; line-height: 1.7; }
+        .note { color: #7a8699; font-size: 12px; margin-top: 12px; }
+        .btn {
+            display: inline-flex; align-items: center; justify-content: center;
+            height: 36px; padding: 0 16px; border-radius: 6px; border: 1px solid transparent;
+            font: inherit; font-weight: 600; cursor: pointer; text-decoration: none;
+            background: #1f5fbf; color: #fff;
+        }
+        .btn:hover { background: #1a4078; }
+        .btn.secondary { background: #fff; color: #3d4a5c; border-color: #cfd6e0; }
+        .btn.secondary:hover { background: #f1f4f8; }
+        .btn.danger { background: #b42318; }
+        .btn.danger:hover { background: #8f1c13; }
+        .actions { display: flex; gap: 10px; justify-content: center; margin-top: 16px; }
+        .spinner {
+            width: 28px; height: 28px; margin: 0 auto 12px; border-radius: 50%;
+            border: 3px solid #e3e8ef; border-top-color: #1f5fbf; animation: spin 1s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
     </style>
 </head>
 <body>
-    <div class="container">
-        <h1>WhatsApp Bot</h1>
+    <div class="card">
         ${content}
     </div>
 </body>
 </html>`;
+}
+
+function cardHeader(badgeClass, badgeText) {
+    return `<div class="card-header"><h1>Dispositivo de WhatsApp</h1><span class="badge ${badgeClass}">${badgeText}</span></div>`;
 }
 
 const tokenSuffix = (req) => (RESET_TOKEN && req.query.token ? `?token=${encodeURIComponent(req.query.token)}` : '');
@@ -297,29 +304,44 @@ const tokenSuffix = (req) => (RESET_TOKEN && req.query.token ? `?token=${encodeU
 app.get('/', (req, res) => {
     let content;
     if (connectionStatus === 'qr' && qrCodeDataURL) {
-        content = '<div class="status"><p>To link your device:</p><div class="qr-code"><img src="' + qrCodeDataURL + '" alt="QR Code" /></div><div class="instructions">1. Open WhatsApp on your phone<br>2. Tap Menu or Settings and select Linked Devices<br>3. Tap on Link a Device<br>4. Point your phone at this screen to scan the code<br><br>Note: The QR code refreshes automatically. If scanning fails, reset and try again.</div></div>';
+        content = cardHeader('wait', 'Esperando vinculación')
+            + '<div class="card-body"><p class="lead">Escanea este código para vincular el número del bot.</p>'
+            + '<div class="qr-code"><img src="' + qrCodeDataURL + '" alt="Código QR de vinculación" /></div>'
+            + '<ol class="steps"><li>Abre WhatsApp en el teléfono del bot.</li><li>Ve a <strong>Configuración › Dispositivos vinculados</strong>.</li>'
+            + '<li>Toca <strong>Vincular un dispositivo</strong>.</li><li>Apunta la cámara a este código.</li></ol>'
+            + '<p class="note">El código se renueva automáticamente cada pocos segundos.</p></div>';
     } else if (connectionStatus === 'connected') {
-        content = '<div class="status"><p>Device linked successfully! The bot is now connected.</p></div>';
+        content = cardHeader('ok', 'Conectado')
+            + '<div class="card-body"><p class="lead">El dispositivo está vinculado y el asistente está respondiendo mensajes.</p>'
+            + '<div class="actions"><a href="/reset' + tokenSuffix(req) + '" class="btn secondary">Desvincular dispositivo</a></div></div>';
     } else if (connectionStatus === 'error') {
-        content = '<div class="status"><p>Connection failed or device was logged out. Please reset and try again.</p><a href="/reset' + tokenSuffix(req) + '" class="reset-link">Reset Auth and Link Device</a></div>';
+        content = cardHeader('err', 'Desconectado')
+            + '<div class="card-body"><p class="lead">La sesión se cerró desde el teléfono o la conexión falló. Vuelve a vincular el dispositivo.</p>'
+            + '<div class="actions"><a href="/reset' + tokenSuffix(req) + '" class="btn">Vincular de nuevo</a></div></div>';
     } else {
-        content = '<div class="status"><p>Connecting to WhatsApp...</p></div>';
+        content = cardHeader('info', 'Conectando')
+            + '<div class="card-body"><div class="spinner"></div><p class="lead">Conectando con WhatsApp...</p></div>';
     }
     res.set('Cache-Control', 'no-store');
     res.send(renderPage(content, connectionStatus !== 'connected'));
 });
 
 app.get('/status', (req, res) => {
+    // Lectura pública del estado para el portal de agentes (no expone datos sensibles).
+    res.set('Access-Control-Allow-Origin', '*');
+    res.set('Cache-Control', 'no-store');
     res.json({ status: connectionStatus });
 });
 
 // GET muestra una confirmación; el reset real se hace por POST para que no se dispare por accidente.
 app.get('/reset', (req, res) => {
     if (!checkResetToken(req, res)) return;
-    const content = '<div class="status"><p>This will unlink the current WhatsApp session. Continue?</p>'
-        + '<form method="POST" action="/reset' + tokenSuffix(req) + '"><button type="submit" class="reset-link">Yes, reset</button></form>'
-        + '<p><a href="/">Cancel</a></p></div>';
-    res.send(renderPage(content, false));
+    const content = cardHeader('wait', 'Confirmación')
+        + '<div class="card-body"><p class="lead">Se cerrará la sesión actual de WhatsApp y el bot dejará de responder hasta que vuelvas a escanear el código QR. ¿Deseas continuar?</p>'
+        + '<form method="POST" action="/reset' + tokenSuffix(req) + '" class="actions">'
+        + '<a href="/' + tokenSuffix(req) + '" class="btn secondary">Cancelar</a>'
+        + '<button type="submit" class="btn danger">Sí, desvincular</button></form></div>';
+    res.send(renderPage(content, false, 'Desvincular dispositivo'));
 });
 
 app.post('/reset', async (req, res) => {
@@ -329,7 +351,8 @@ app.post('/reset', async (req, res) => {
         res.redirect('/' + tokenSuffix(req));
     } catch (err) {
         console.error("Error al resetear la autenticación:", err);
-        res.status(500).send('<h1>Reset failed</h1><p>Check the bot logs.</p>');
+        res.status(500).send(renderPage(cardHeader('err', 'Error')
+            + '<div class="card-body"><p class="lead">No se pudo desvincular el dispositivo. Revisa los registros del bot.</p></div>', false));
     }
 });
 

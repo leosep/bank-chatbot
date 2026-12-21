@@ -1,55 +1,71 @@
 {% extends "base.html" %}
-{% block title %}Ver Registros{% endblock %}
+{% block title %}Conversaciones{% endblock %}
 {% block content %}
-<div class="content-wrapper">
-    <h2>📊 Registro de Solicitudes</h2>
+<div class="page-header">
+    <div>
+        <h1>Conversaciones</h1>
+        <p>Historial de mensajes atendidos por el asistente virtual.</p>
+    </div>
+</div>
 
-    <div class="log-search-bar">
-        <form action="{{ url_for('log_viewer') }}" method="GET">
-            <input type="text" name="q" placeholder="Buscar por usuario, pregunta o categoría..." value="{{ search_query }}">
-            <button type="submit">Buscar</button>
+<section class="panel">
+    <div class="panel-header">
+        <form class="toolbar" action="{{ url_for('log_viewer') }}" method="GET">
+            <input class="input search" type="search" name="q" placeholder="Buscar por usuario, pregunta, respuesta o categoría" value="{{ search_query }}">
+            <button type="submit" class="btn"><i class="fa-solid fa-magnifying-glass"></i> Buscar</button>
+            {% if search_query %}<a href="{{ url_for('log_viewer') }}" class="btn btn-ghost">Limpiar</a>{% endif %}
         </form>
+        <span class="meta">{{ total_items }} registro{{ '' if total_items == 1 else 's' }}</span>
     </div>
 
-    <div class="log-list">
-        {% for log in logs %}
-        <div class="log-entry">
-            <div class="log-header">
-                <p><strong>Usuario:</strong> {{ log.sender_id }}</p>
-                <p><strong>Fecha:</strong> {{ log.timestamp }}</p>
-            </div>
-            <div class="log-body">
-                <p><strong>Pregunta:</strong> {{ log.question }}</p>
-                <p><strong>Respuesta:</strong> {{ log.answer }}</p>
-            </div>
-            <div class="log-footer">
-                <span class="log-category">{{ log.category }}</span>
-                {% if log.employee_id %}
-                <span class="employee-id-badge">Empleado ID: {{ log.employee_id }}</span>
-                {% endif %}
-            </div>
-        </div>
-        {% else %}
-        <p class="no-logs">No se encontraron registros que coincidan con la búsqueda.</p>
-        {% endfor %}
+    {% if logs %}
+    <div class="table-wrap">
+        <table class="data">
+            <thead>
+                <tr>
+                    <th>Fecha</th>
+                    <th>Usuario</th>
+                    <th>Categoría</th>
+                    <th>Pregunta</th>
+                    <th>Respuesta</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for log in logs %}
+            <tr>
+                <td class="nowrap">
+                    <div>{{ log.timestamp | localtime('%d/%m/%Y') }}</div>
+                    <div class="cell-sub">{{ log.timestamp | localtime('%H:%M') }}</div>
+                </td>
+                <td>
+                    <div class="cell-primary nowrap">{{ (log.sender_id or '-').split('@')[0] }}</div>
+                    {% if log.employee_id %}<div class="cell-sub">Empleado {{ log.employee_id }}</div>{% endif %}
+                </td>
+                <td><span class="tag" title="{{ log.category or '' }}">{{ log.category | category_label }}</span></td>
+                <td class="col-question">{{ log.question or '' }}</td>
+                <td class="col-answer">
+                    <details class="answer">
+                        <summary><span class="clamp">{{ log.answer or '' }}</span><span class="toggle-less">Ocultar respuesta</span></summary>
+                        <div class="multiline">{{ log.answer or '' }}</div>
+                    </details>
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
     </div>
+    {% else %}
+    <div class="empty-state"><i class="fa-solid fa-comments"></i>No se encontraron registros que coincidan con la búsqueda.</div>
+    {% endif %}
 
     {% if total_pages > 1 %}
-    <div class="pagination">
-        {% if page > 1 %}
-        <a href="{{ url_for('log_viewer', page=page-1, q=search_query) }}" class="page-link">&laquo; Anterior</a>
-        {% else %}
-        <span class="page-link disabled">&laquo; Anterior</span>
-        {% endif %}
-
+    <div class="panel-footer">
         <span>Página {{ page }} de {{ total_pages }}</span>
-
-        {% if page < total_pages %}
-        <a href="{{ url_for('log_viewer', page=page+1, q=search_query) }}" class="page-link">Siguiente &raquo;</a>
-        {% else %}
-        <span class="page-link disabled">Siguiente &raquo;</span>
-        {% endif %}
+        <nav class="pagination">
+            <a href="{{ url_for('log_viewer', page=page-1, q=search_query or None) }}" class="page-link {{ 'disabled' if page <= 1 }}" aria-label="Anterior"><i class="fa-solid fa-chevron-left"></i></a>
+            <a href="{{ url_for('log_viewer', page=page+1, q=search_query or None) }}" class="page-link {{ 'disabled' if page >= total_pages }}" aria-label="Siguiente"><i class="fa-solid fa-chevron-right"></i></a>
+        </nav>
     </div>
     {% endif %}
-</div>
+</section>
 {% endblock %}

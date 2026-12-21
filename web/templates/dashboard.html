@@ -1,25 +1,72 @@
 {% extends "base.html" %}
-{% block title %}Dashboard{% endblock %}
+{% block title %}Inicio{% endblock %}
 {% block content %}
-<div class="content-wrapper dashboard-container">
-    <h2>👋 ¡Bienvenido, {{ username }}!</h2>
-    <p>Este es tu panel de control para gestionar las solicitudes del chatbot.</p>
-
-    <div class="dashboard-grid">
-        <a href="{{ url_for('call_manager') }}" class="dashboard-card calls-card">
-            <h3>📞 Gestionar Llamadas</h3>
-            <p>Ve y gestiona las solicitudes de llamadas agendadas por los usuarios.</p>
-        </a>
-
-        <a href="{{ url_for('log_viewer') }}" class="dashboard-card logs-card">
-            <h3>📊 Ver Registros</h3>
-            <p>Revisa el historial de conversaciones y las métricas de uso del chatbot.</p>
-        </a>
+<div class="page-header">
+    <div>
+        <h1>Bienvenido, {{ username }}</h1>
+        <p>Resumen operativo del asistente virtual.</p>
     </div>
+    <a href="{{ url_for('call_manager', status='pending') }}" class="btn"><i class="fa-solid fa-phone"></i> Atender llamadas pendientes</a>
+</div>
 
-    <div class="tip-section">
-        <h3>💡 Consejo del día</h3>
-        <p>Revisa la sección de "Gestionar Llamadas" al inicio de tu turno para asegurarte de que ninguna solicitud de contacto se quede sin atender.</p>
+<div class="kpi-grid">
+    <div class="kpi amber">
+        <div class="kpi-label">Llamadas pendientes</div>
+        <div class="kpi-value">{{ kpis.pending }}</div>
+        <div class="kpi-hint">Esperando atención</div>
     </div>
+    <div class="kpi blue">
+        <div class="kpi-label">En progreso</div>
+        <div class="kpi-value">{{ kpis.in_progress }}</div>
+        <div class="kpi-hint">En atención por un agente</div>
+    </div>
+    <div class="kpi green">
+        <div class="kpi-label">Resueltas hoy</div>
+        <div class="kpi-value">{{ kpis.resolved_today }}</div>
+        <div class="kpi-hint">Desde las 00:00</div>
+    </div>
+    <div class="kpi">
+        <div class="kpi-label">Conversaciones hoy</div>
+        <div class="kpi-value">{{ kpis.conversations_today }}</div>
+        <div class="kpi-hint">Mensajes atendidos por el bot</div>
+    </div>
+</div>
+
+<div class="dash-grid">
+    <section class="panel">
+        <div class="panel-header">
+            <h2>Llamadas abiertas más recientes</h2>
+            <a href="{{ url_for('call_manager') }}" class="btn btn-ghost btn-sm">Ver todas <i class="fa-solid fa-arrow-right"></i></a>
+        </div>
+        {% if recent_calls %}
+        <div class="table-wrap">
+            <table class="data">
+                <thead><tr><th>Colaborador</th><th>Teléfono</th><th>Solicitada</th><th>Estado</th></tr></thead>
+                <tbody>
+                {% for call in recent_calls %}
+                <tr>
+                    <td class="cell-primary">{{ call.full_name }}</td>
+                    <td class="nowrap">{{ call.phone }}</td>
+                    <td class="nowrap">{{ call.created_at | localtime }}</td>
+                    <td><span class="badge {{ call.status | status_class }}">{{ call.status | status_label }}</span></td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="empty-state"><i class="fa-solid fa-circle-check"></i>No hay llamadas abiertas.</div>
+        {% endif %}
+    </section>
+
+    <section class="panel">
+        <div class="panel-header"><h2>Accesos rápidos</h2></div>
+        <div class="quick-links">
+            <a href="{{ url_for('call_manager') }}"><i class="fa-solid fa-phone lead"></i><span class="ql-text"><strong>Gestionar llamadas</strong><span>Actualiza estados y resoluciones</span></span><i class="fa-solid fa-chevron-right chev"></i></a>
+            <a href="{{ url_for('log_viewer') }}"><i class="fa-solid fa-comments lead"></i><span class="ql-text"><strong>Conversaciones</strong><span>Historial de mensajes del bot</span></span><i class="fa-solid fa-chevron-right chev"></i></a>
+            <a href="{{ url_for('dashboard_stats') }}"><i class="fa-solid fa-chart-column lead"></i><span class="ql-text"><strong>Estadísticas</strong><span>Indicadores por período</span></span><i class="fa-solid fa-chevron-right chev"></i></a>
+            <a href="{{ url_for('whatsapp_link') }}"><i class="fa-brands fa-whatsapp lead"></i><span class="ql-text"><strong>Conexión WhatsApp</strong><span>Estado y vinculación del dispositivo</span></span><i class="fa-solid fa-chevron-right chev"></i></a>
+        </div>
+    </section>
 </div>
 {% endblock %}

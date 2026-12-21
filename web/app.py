@@ -4,7 +4,7 @@ import hmac
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from flask import Flask, render_template, request, redirect, url_for, session, jsonify, abort
+from flask import Flask, render_template, request, redirect, url_for, session, jsonify, abort, flash
 from werkzeug.security import generate_password_hash, check_password_hash
 from sqlalchemy import or_
 
@@ -49,8 +49,32 @@ WHATSAPP_BOT_URL = os.getenv('WHATSAPP_BOT_URL', 'http://172.16.130.123:3000/')
 INTERNAL_API_TOKEN = os.getenv('INTERNAL_API_TOKEN', '')
 
 CALL_STATUSES = ['Pending', 'In Progress', 'Resolved']
+STATUS_LABELS = {'Pending': 'Pendiente', 'In Progress': 'En progreso', 'Resolved': 'Resuelta'}
 STATUS_BY_KEY = {s.lower(): s for s in CALL_STATUSES}
 PER_PAGE = 20
+
+# Nombres para mostrar de las categorías que registra el bot (el registro conserva el valor original).
+CATEGORY_LABELS = {
+    'Welcome': 'Saludo',
+    'Welcome/Identity Prompt': 'Bienvenida / identificación',
+    'Identity Prompt - Cedula Provided': 'Cédula recibida',
+    'Identity Prompt - Code': 'Solicitud de código',
+    'Identity Verification Success': 'Verificación exitosa',
+    'Identity Verification Failed': 'Verificación fallida',
+    'Identity Verification Locked': 'Verificación bloqueada',
+    'Agendar Llamada - Success': 'Llamada agendada',
+    'Agendar Llamada - Error': 'Error al agendar llamada',
+    'OpenAI - General': 'Respuesta del asistente (IA)',
+    'OpenAI - Referral': 'Sin información (IA)',
+    'OpenAI - Error': 'Error del asistente (IA)',
+    'Sistema Interno Help': 'Ayuda Sistema Interno',
+    'Error - Sessions DB': 'Error de base de sesiones',
+    'Error - Employees DB': 'Error de base de empleados',
+}
+
+
+def category_label(value):
+    return CATEGORY_LABELS.get(value, value or 'Sin categoría')
 
 # Create a simple list of predefined users for demonstration
 PREDEFINED_USERS = {
@@ -90,6 +114,42 @@ def parse_log_timestamp(value):
     return ts if ts.tzinfo else ts.replace(tzinfo=LOCAL_TZ)
 
 
+# --- Filtros de plantilla ---
+@app.template_filter('localtime')
+def localtime_filter(value, fmt='%d/%m/%Y %H:%M'):
+    """Fecha UTC sin zona (BD) o ISO con zona (registros) -> texto en hora local."""
+    if not value:
+        return '-'
+    if isinstance(value, str):
+        value = parse_log_timestamp(value)
+        if value is None:
+            return '-'
+    elif value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(LOCAL_TZ).strftime(fmt)
+
+
+@app.template_filter('status_label')
+def status_label_filter(value):
+    return STATUS_LABELS.get(value, value or 'Pendiente')
+
+
+@app.template_filter('category_label')
+def category_label_filter(value):
+    return category_label(value)
+
+
+@app.template_filter('status_class')
+def status_class_filter(value):
+    return (value or 'Pending').lower().replace(' ', '-')
+
+
+@app.context_processor
+def inject_globals():
+    return {'call_statuses': CALL_STATUSES, 'status_labels': STATUS_LABELS,
+            'current_year': datetime.now(LOCAL_TZ).year}
+
+
 @app.before_request
 def require_login():
     allowed_routes = ['login', 'static', 'api_schedule_call']
@@ -113,7 +173,7 @@ def login():
             session['logged_in'] = True
             session['username'] = username
             return redirect(url_for('dashboard'))
-        return render_template('login.html', error='Invalid credentials. Please try again.')
+        return render_template('login.html', error='Usuario o contraseña incorrectos.', username=username), 401
     return render_template('login.html')
 
 
@@ -126,14 +186,32 @@ def logout():
 # --- Main Dashboard ---
 @app.route('/')
 def dashboard():
-    return render_template('dashboard.html', username=session.get('username', ''))
+    kpis = {'pending': 0, 'in_progress': 0, 'resolved_today': 0, 'conversations_today': 0}
+    recent_calls = []
+    today_start = datetime.now(LOCAL_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        kpis['pending'] = Call.query.filter(Call.status == 'Pending').count()
+        kpis['in_progress'] = Call.query.filter(Call.status == 'In Progress').count()
+        utc_today = today_start.astimezone(timezone.utc).replace(tzinfo=None)
+        kpis['resolved_today'] = Call.query.filter(Call.status == 'Resolved', Call.resolved_at >= utc_today).count()
+        recent_calls = (Call.query.filter(Call.status != 'Resolved')
+                        .order_by(Call.created_at.desc()).limit(5).all())
+    except Exception as e:
+        db.session.rollback()
+        print(f"Error al cargar indicadores: {e}")
+    for log in read_logs():
+        ts = parse_log_timestamp(log.get('timestamp'))
+        if ts and ts >= today_start:
+            kpis['conversations_today'] += 1
+    return render_template('dashboard.html', username=session.get('username', ''),
+                           kpis=kpis, recent_calls=recent_calls)
 
 
 # --- Call Management Module ---
 @app.route('/calls')
 def call_manager():
     page = max(request.args.get('page', 1, type=int) or 1, 1)
-    search_query = request.args.get('q', '').strip().lower()
+    search_query = request.args.get('q', '').strip()
     status_filter = request.args.get('status', 'all').strip().lower()
     if status_filter != 'all' and status_filter not in STATUS_BY_KEY:
         status_filter = 'all'
@@ -143,7 +221,7 @@ def call_manager():
         if status_filter != 'all':
             query = query.filter(Call.status == STATUS_BY_KEY[status_filter])
         if search_query:
-            like = f'%{search_query}%'
+            like = f'%{search_query.lower()}%'
             query = query.filter(or_(
                 Call.full_name.ilike(like),
                 Call.sender_id.ilike(like),
@@ -192,9 +270,11 @@ def update_call_status(call_id):
 
     try:
         db.session.commit()
+        flash(f'Llamada de {call.full_name} actualizada.', 'success')
     except Exception as e:
         db.session.rollback()
         print(f"Error al actualizar la llamada {call_id}: {e}")
+        flash('No se pudo guardar el cambio. Inténtalo de nuevo.', 'error')
 
     # Conserva los filtros y la página en los que estaba el agente.
     return redirect(url_for(
@@ -210,7 +290,8 @@ def update_call_status(call_id):
 def log_viewer():
     logs = read_logs()
     page = max(request.args.get('page', 1, type=int) or 1, 1)
-    search_query = request.args.get('q', '').strip().lower()
+    search_query = request.args.get('q', '').strip()
+    needle = search_query.lower()
 
     def field(log, key):
         value = log.get(key)
@@ -219,7 +300,8 @@ def log_viewer():
     if search_query:
         logs = [
             log for log in logs
-            if any(search_query in field(log, k) for k in ('sender_id', 'question', 'answer', 'category', 'employee_id'))
+            if any(needle in field(log, k) for k in ('sender_id', 'question', 'answer', 'category', 'employee_id'))
+            or needle in category_label(log.get('category')).lower()
         ]
 
     logs.sort(key=lambda x: str(x.get('timestamp') or ''), reverse=True)
@@ -309,7 +391,7 @@ def get_stats():
 
     log_category_counts = {}
     for log in filtered_logs:
-        category = log.get('category') or 'unknown'
+        category = category_label(log.get('category'))
         log_category_counts[category] = log_category_counts.get(category, 0) + 1
 
     resolution_times = [
@@ -321,7 +403,7 @@ def get_stats():
 
     return jsonify({
         'call_status_data': list(call_status_counts.values()),
-        'call_status_labels': list(call_status_counts.keys()),
+        'call_status_labels': [STATUS_LABELS[s] for s in call_status_counts],
         'log_category_data': list(log_category_counts.values()),
         'log_category_labels': list(log_category_counts.keys()),
         'total_calls': len(calls),

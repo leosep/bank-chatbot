@@ -1,8 +1,60 @@
 {% extends "base.html" %}
-
-{% block title %}Enlace a Whatsapp{% endblock %}
-
+{% block title %}Conexión WhatsApp{% endblock %}
 {% block content %}
-<h1>Enlace a Whatsapp</h1>
-<iframe src="{{ whatsapp_bot_url }}" width="100%" height="600px" frameborder="0"></iframe>
+<div class="page-header">
+    <div>
+        <h1>Conexión WhatsApp</h1>
+        <p>Estado del dispositivo vinculado al asistente virtual.</p>
+    </div>
+    <a href="{{ whatsapp_bot_url }}" target="_blank" rel="noopener" class="btn btn-secondary"><i class="fa-solid fa-up-right-from-square"></i> Abrir en otra pestaña</a>
+</div>
+
+<section class="panel">
+    <div class="panel-header">
+        <h2>Servicio del bot</h2>
+        <span class="meta" id="bot-status"><i class="fa-solid fa-circle-notch fa-spin"></i> Comprobando...</span>
+    </div>
+    <iframe class="embed-frame" id="bot-frame" src="{{ whatsapp_bot_url }}" title="Conexión WhatsApp"></iframe>
+    <div class="empty-state" id="bot-offline" hidden>
+        <i class="fa-solid fa-plug-circle-xmark"></i>
+        No se pudo contactar el servicio del bot en <strong>{{ whatsapp_bot_url }}</strong>.<br>
+        Verifica que <code>whatsapp_bot.js</code> esté en ejecución.
+    </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+    (() => {
+        const statusEl = document.getElementById('bot-status');
+        const frame = document.getElementById('bot-frame');
+        const offline = document.getElementById('bot-offline');
+        const labels = {
+            connected: '<span class="badge resolved">Conectado</span>',
+            qr: '<span class="badge pending">Esperando vinculación</span>',
+            connecting: '<span class="badge in-progress">Conectando</span>',
+            error: '<span class="badge danger">Desconectado</span>'
+        };
+        const statusUrl = new URL('status', {{ whatsapp_bot_url | tojson }}).href;
+        const showOffline = () => {
+            statusEl.innerHTML = '<span class="badge danger">Sin conexión</span>';
+            frame.hidden = true;
+            offline.hidden = false;
+        };
+        const check = async () => {
+            try {
+                const res = await fetch(statusUrl, { cache: 'no-store' });
+                const data = await res.json();
+                if (labels[data.status]) { statusEl.innerHTML = labels[data.status]; } else { statusEl.textContent = String(data.status); }
+                if (frame.hidden) { frame.hidden = false; offline.hidden = true; frame.src = frame.src; }
+            } catch (err) {
+                // Si falla la lectura (p. ej. bot antiguo sin CORS), comprobamos solo si responde.
+                fetch(statusUrl, { mode: 'no-cors', cache: 'no-store' })
+                    .then(() => { statusEl.textContent = 'Servicio activo'; })
+                    .catch(showOffline);
+            }
+        };
+        check();
+        setInterval(check, 10000);
+    })();
+</script>
 {% endblock %}

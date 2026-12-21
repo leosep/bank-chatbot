@@ -1,21 +1,40 @@
 {% extends "base.html" %}
-{% block title %}Login{% endblock %}
-{% block content %}
-<div class="login-container">
-    <h2>Inicio de Sesión</h2>
-    <form action="{{ url_for('login') }}" method="post">
-        <div class="form-group">
-            <label for="username">Usuario:</label>
-            <input type="text" id="username" name="username" required>
+{% block title %}Iniciar sesión{% endblock %}
+{% block body %}
+<div class="auth-page">
+    <aside class="auth-aside">
+        <div class="sidebar-brand">
+            <div class="brand-mark">B</div>
+            <div class="brand-text">
+                <strong>Banco</strong>
+                <span>Portal de Agentes</span>
+            </div>
         </div>
-        <div class="form-group">
-            <label for="password">Contraseña:</label>
-            <input type="password" id="password" name="password" required>
+        <div>
+            <h2>Gestión de solicitudes del asistente virtual</h2>
+            <p>Atiende las llamadas agendadas por los colaboradores, revisa las conversaciones y consulta los indicadores del servicio.</p>
         </div>
-        {% if error %}
-        <p class="error">{{ error }}</p>
-        {% endif %}
-        <button type="submit">Entrar</button>
-    </form>
+        <small>&copy; {{ current_year }} Banco Chatbot · Uso interno exclusivo</small>
+    </aside>
+    <main class="auth-main">
+        <div class="auth-card">
+            <h1>Iniciar sesión</h1>
+            <p class="lead">Ingresa con tu usuario de agente.</p>
+            {% if error %}
+            <div class="alert alert-error"><i class="fa-solid fa-circle-exclamation"></i> {{ error }}</div>
+            {% endif %}
+            <form action="{{ url_for('login') }}" method="post">
+                <div class="form-group">
+                    <label for="username">Usuario</label>
+                    <input class="input" type="text" id="username" name="username" value="{{ username or '' }}" autocomplete="username" required {% if not username %}autofocus{% endif %}>
+                </div>
+                <div class="form-group">
+                    <label for="password">Contraseña</label>
+                    <input class="input" type="password" id="password" name="password" autocomplete="current-password" required {% if username %}autofocus{% endif %}>
+                </div>
+                <button type="submit" class="btn btn-block" style="height:40px">Entrar</button>
+            </form>
+        </div>
+    </main>
 </div>
 {% endblock %}
